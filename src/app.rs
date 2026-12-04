@@ -27,6 +27,7 @@ pub enum AppCommand {
     ToggleVad,
     ToggleWake,
     OpenSettings,
+    CopyLastText,
     ReloadDictionary,
     ReloadCommands,
     ToggleMathMode,
@@ -71,6 +72,8 @@ pub struct App {
     cmd_tx: Sender<AppCommand>,
     cmd_rx: Receiver<AppCommand>,
     settings_process: Option<std::process::Child>,
+    /// Последний распознанный текст — для пункта трея «Копировать последнее»
+    last_text: String,
     transcriber: Arc<Mutex<WhisperEngine>>,
     detector: Arc<Mutex<WhisperEngine>>,
 }
@@ -534,6 +537,7 @@ impl App {
             cmd_tx,
             cmd_rx,
             settings_process: None,
+            last_text: String::new(),
             transcriber: transcriber.clone(),
             detector: detector.clone(),
         }
@@ -574,6 +578,7 @@ impl App {
             AppCommand::StopRecording => { self.on_stop(); true }
             AppCommand::RecordingResult(text) => { self.on_result(&text); true }
             AppCommand::OpenSettings => { self.on_open_settings(); true }
+            AppCommand::CopyLastText => { self.on_copy_last_text(); true }
             AppCommand::ToggleVad => {
                 self.config.vad.enabled = !self.config.vad.enabled;
                 self.vad_enabled.store(self.config.vad.enabled, Ordering::SeqCst);
@@ -679,6 +684,36 @@ impl App {
             if let Ok(Some(_)) = child.try_wait() {
                 self.settings_process = None;
                 log::info!("Закрыто окно настроек (отдельное приложение)");
+            }
+        }
+    }
+
+    /// Пункт трея «Копировать последнее»: последний распознанный текст — в буфер обмена.
+    fn on_copy_last_text(&self) {
+        let title = crate::lang::t("notify.copy_last.title");
+        if self.last_text.is_empty() {
+            log::info!("Копировать последнее: текста ещё нет");
+            crate::ui::tray::notify(&title, &crate::lang::t("notify.copy_last.empty"));
+            return;
+        }
+        let chars = self.last_text.chars().count();
+        match TextInserter::set_clipboard_text(&self.last_text) {
+            Ok(()) => {
+                log::info!("Последний текст скопирован в буфер ({chars} символов)");
+                let text = format!(
+                    "{} ({} {})",
+                    crate::lang::t("notify.copy_last.done"),
+                    chars,
+                    crate::lang::t("notify.copy_last.chars"),
+                );
+                crate::ui::tray::notify(&title, &text);
+            }
+            Err(e) => {
+                log::error!("Копировать последнее: {e}");
+                crate::ui::tray::notify(
+                    &title,
+                    &format!("{}: {e}", crate::lang::t("notify.copy_last.error")),
+                );
             }
         }
     }
@@ -818,13 +853,15 @@ impl App {
         if self.config.math_mode {
             let math = crate::commands::math::convert_math(&fixed);
             if math != fixed {
-                let _ = self.insert_tx.send(math);
+                let _ = self.insert_tx.send(math.clone());
+                self.last_text = math;
                 self.state = AppState::Idle;
                 return;
             }
         }
 
-        let _ = self.insert_tx.send(fixed);
+        let _ = self.insert_tx.send(fixed.clone());
+        self.last_text = fixed;
         self.state = AppState::Idle;
     }
 
@@ -1339,6 +1376,14 @@ mod tests {
         let before = app.config.math_mode;
         app.handle_command(AppCommand::ToggleMathMode);
         assert_ne!(app.config.math_mode, before);
+    }
+
+    #[test]
+    fn test_last_text_remembers_recognition_result() {
+        let mut app = test_app();
+        assert!(app.last_text.is_empty());
+        app.handle_command(AppCommand::RecordingResult("привет мир".to_string()));
+        assert!(app.last_text.to_lowercase().contains("привет мир"));
     }
 
     #[test]

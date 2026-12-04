@@ -3,6 +3,7 @@ use std::fs;
 use std::path::Path;
 
 fn main() {
+    emit_build_stamp();
     #[cfg(target_os = "windows")]
     {
         let _ = embed_resource::compile("resource/resource.rc", embed_resource::NONE);
@@ -11,6 +12,12 @@ fn main() {
     restore_config();
     copy_dicts();
     copy_lang();
+}
+
+/// Метка сборки для меню трея: дата и время компиляции (локальные).
+fn emit_build_stamp() {
+    let stamp = chrono::Local::now().format("%d.%m %H:%M").to_string();
+    println!("cargo:rustc-env=VOXMIM_BUILD={stamp}");
 }
 
 /// Безусловная синхронизация пользовательских данных из target в корень.

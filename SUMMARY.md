@@ -6,7 +6,7 @@
 
 **VoxMiM** — голосовой ввод текста на Rust (Windows + macOS). Push-to-talk → whisper (GPU) → текст → вставка в активное поле. По мотивам VoxBee, с исправлением разорванных слов.
 
-**Текущая версия:** `voxmim` 0.14.0 · `voxmim-settings` 1.6.0 (Cargo.toml — единственный источник версии).
+**Текущая версия:** `voxmim` 0.15.0 · `voxmim-settings` 1.6.0 (Cargo.toml — единственный источник версии).
 
 ## Ключевые решения
 
@@ -51,7 +51,7 @@ ui/        — tray (Win32/macOS) + tray_menu (модель меню) + наст
 
 ## Состояние
 
-- Юнит-тесты: 66 `#[test]` (48 ядро + 18 настройки; `cargo test --workspace` на Windows, на macOS — `cargo test -p voxmim --bin voxmim`, т.к. `voxmim-settings` не собирается без cfg-гейтов — задание 11 аудита).
+- Юнит-тесты: 68 `#[test]` (50 ядро + 18 настройки; `cargo test --workspace` на Windows, на macOS — `cargo test -p voxmim --bin voxmim`, т.к. `voxmim-settings` не собирается без cfg-гейтов — задание 11 аудита).
 - Покрытие: llvm-cov ~35% строк (точка отсчёта 31.07.2026).
 - Внедрение канона `_for_OpenCode`: актуально (apply-audit 2.7.2, 21.08.2026) — скиллы-линки, команды codecheck/testing, аудит `_for_OpenCode/audits/VoxMiM.md`.
 - Последняя сессия: 25.11.2026 — v0.14.0: выбор микрофона и проверка уровня в настройках, «Распознать аудиофайл» в буфер и `.txt`, вставка без потери буфера обмена (`insert_mode`), пункт трея «Очистить буфер обмена».

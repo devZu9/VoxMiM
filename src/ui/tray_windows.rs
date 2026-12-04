@@ -2,17 +2,18 @@ use crate::app::AppCommand;
 use crate::lang;
 use crate::ui::tray_menu::*;
 use crossbeam_channel::Sender;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 const WM_APP: u32 = 0x8000;
 const WM_TRAYICON: u32 = WM_APP + 1;
+/// Второй экземпляр просит показать «уже запущен»
+pub const WM_ALREADY_RUNNING: u32 = WM_APP + 2;
 const WM_RBUTTONUP: u32 = 0x0205;
 const WM_COMMAND: u32 = 0x0111;
 const WM_TIMER: u32 = 0x0113;
 const WM_DESTROY: u32 = 0x0002;
 const WM_NULL: u32 = 0x0000;
-const WM_TASKBARCREATED: u32 = 0x0006;
 
 const NIM_MODIFY: u32 = 0x00000001;
 const TIMER_ID: usize = 1;
@@ -47,6 +48,7 @@ unsafe extern "system" {
     ) -> i32;
     fn DestroyMenu(hMenu: *mut std::ffi::c_void) -> i32;
     fn Shell_NotifyIconW(dwMessage: u32, lpData: *const NOTIFYICONDATAW) -> i32;
+    fn RegisterWindowMessageW(lpString: *const u16) -> u32;
     fn GetModuleHandleW(lpModuleName: *const u16) -> *mut std::ffi::c_void;
     fn CreateIcon(
         hInstance: *mut std::ffi::c_void, nWidth: i32, nHeight: i32,
@@ -120,7 +122,6 @@ const NIF_MESSAGE: u32 = 0x00000001;
 const NIF_ICON: u32 = 0x00000002;
 const NIF_TIP: u32 = 0x00000004;
 const NIF_INFO: u32 = 0x00000010;
-const NIF_GUID: u32 = 0x00000020;
 const NIIF_INFO: u32 = 0x00000001;
 const NIM_ADD: u32 = 0x00000000;
 const NIM_DELETE: u32 = 0x00000002;
@@ -135,7 +136,7 @@ const TPM_BOTTOMALIGN: u32 = 0x00000020;
 static TRAY_TX: Mutex<Option<Sender<AppCommand>>> = Mutex::new(None);
 static TRAY_RECORDING: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
 static TRAY_READY: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
-static TRAY_GUID: Mutex<Option<[u8; 16]>> = Mutex::new(None);
+static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 static TRAY_HWND: AtomicUsize = AtomicUsize::new(0);
 static TRAY_HICON_IDLE: AtomicUsize = AtomicUsize::new(0);
 static TRAY_HICON_REC: AtomicUsize = AtomicUsize::new(0);
@@ -161,7 +162,6 @@ pub fn notify(title: &str, text: &str) {
         nid.hWnd = hwnd;
         nid.uID = 1;
         nid.uFlags = NIF_INFO;
-        nid.guidItem = TRAY_GUID.lock().unwrap().unwrap_or([0; 16]);
         nid.dwInfoFlags = NIIF_INFO;
         for (i, c) in title.encode_utf16().take(63).enumerate() {
             nid.szInfoTitle[i] = c;
@@ -238,10 +238,9 @@ impl TrayManager {
             nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
             nid.hWnd = hwnd;
             nid.uID = 1;
-            nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_GUID;
+            nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
             nid.uCallbackMessage = WM_TRAYICON;
             nid.hIcon = hicon_loading;
-            nid.guidItem = [0x21, 0x43, 0x65, 0x87, 0x12, 0x34, 0x56, 0x78, 0xAB, 0xCD, 0xEF, 0x01, 0x23, 0x45, 0x67, 0x89];
 
             let tip: Vec<u16> = "VoxMiM\0".encode_utf16().collect();
             for (i, &c) in tip.iter().enumerate() {
@@ -254,7 +253,10 @@ impl TrayManager {
             }
             log::info!("Трей-иконка запущена");
 
-            *TRAY_GUID.lock().unwrap() = Some(nid.guidItem);
+            // Настоящее сообщение «панель задач создана» — только через RegisterWindowMessage
+            let taskbar_name: Vec<u16> = "TaskbarCreated\0".encode_utf16().collect();
+            let taskbar_msg = RegisterWindowMessageW(taskbar_name.as_ptr());
+            TASKBAR_CREATED.store(taskbar_msg, Ordering::SeqCst);
             SetTimer(hwnd, TIMER_ID, 300, None);
 
             let mut msg: MSG = std::mem::zeroed();
@@ -275,10 +277,9 @@ fn build_nid(hicon: *mut std::ffi::c_void) -> NOTIFYICONDATAW {
         nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
         nid.hWnd = TRAY_HWND.load(Ordering::SeqCst) as *mut std::ffi::c_void;
         nid.uID = 1;
-        nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_GUID;
+        nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
         nid.uCallbackMessage = WM_TRAYICON;
         nid.hIcon = hicon;
-        nid.guidItem = TRAY_GUID.lock().unwrap().unwrap_or([0; 16]);
         let tip: Vec<u16> = "VoxMiM\0".encode_utf16().collect();
         for (i, &c) in tip.iter().enumerate() {
             if i < 127 { nid.szTip[i] = c; }
@@ -314,18 +315,27 @@ unsafe fn recreate_tray_icon() -> bool {
 unsafe extern "system" fn wnd_proc(
     hwnd: *mut std::ffi::c_void, msg: u32, wparam: usize, lparam: isize,
 ) -> isize {
-    match msg {
-        WM_TASKBARCREATED => {
-            // Проводник перезапущен — пересоздаём иконку (с проверкой принятия)
-            unsafe {
-                if recreate_tray_icon() {
-                    TRAY_RECREATE_PENDING.store(false, Ordering::SeqCst);
-                    log::info!("Трей-иконка восстановлена (WM_TASKBARCREATED)");
-                } else {
-                    TRAY_RECREATE_PENDING.store(true, Ordering::SeqCst);
-                    log::warn!("Трей-иконка: проводник ещё не готов, повторяю через таймер...");
-                }
+    // Проводник перезапущен — пересоздаём иконку (проверяем принятие).
+    // Сообщение регистрируется в run(); сравнение с константой 0x0006 (WM_ACTIVATE) было ошибкой.
+    let taskbar_msg = TASKBAR_CREATED.load(Ordering::SeqCst);
+    if taskbar_msg != 0 && msg == taskbar_msg {
+        unsafe {
+            if recreate_tray_icon() {
+                TRAY_RECREATE_PENDING.store(false, Ordering::SeqCst);
+                log::info!("Трей-иконка восстановлена (TaskbarCreated)");
+            } else {
+                TRAY_RECREATE_PENDING.store(true, Ordering::SeqCst);
+                log::warn!("Трей-иконка: проводник ещё не готов, повторяю через таймер...");
             }
+        }
+        return 0;
+    }
+
+    match msg {
+        WM_ALREADY_RUNNING => {
+            // Второй экземпляр приложения: подсказываем, что VoxMiM уже работает
+            let title = crate::lang::t("notify.already_running.title");
+            crate::ui::tray::notify(&title, &crate::lang::t("notify.already_running.text"));
             return 0;
         }
         WM_TRAYICON => {
@@ -379,15 +389,12 @@ unsafe extern "system" fn wnd_proc(
                         }
                     } as *mut std::ffi::c_void;
 
-                    let guid = TRAY_GUID.lock().unwrap()
-                        .unwrap_or([0; 16]);
                     let mut mnid: NOTIFYICONDATAW = std::mem::zeroed();
                     mnid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
                     mnid.hWnd = TRAY_HWND.load(Ordering::SeqCst) as *mut std::ffi::c_void;
                     mnid.uID = 1;
-                    mnid.uFlags = NIF_ICON | NIF_GUID;
+                    mnid.uFlags = NIF_ICON;
                     mnid.hIcon = hicon;
-                    mnid.guidItem = guid;
                     Shell_NotifyIconW(NIM_MODIFY, &mnid);
                 }
             }
@@ -398,6 +405,7 @@ unsafe extern "system" fn wnd_proc(
             if let Some(ref tx) = *TRAY_TX.lock().unwrap() {
                 match id {
                     CMD_SETTINGS => { let _ = tx.send(AppCommand::OpenSettings); }
+                    CMD_COPY_LAST => { let _ = tx.send(AppCommand::CopyLastText); }
                     CMD_CONSOLE => {
                         let raw = crate::CONSOLE_HWND.load(std::sync::atomic::Ordering::SeqCst);
                         if raw != 0 {
@@ -506,9 +514,9 @@ unsafe fn show_menu(hwnd: *mut std::ffi::c_void) {
         console_visible,
     };
 
-    let version = env!("CARGO_PKG_VERSION");
+    let version = format!("{} ({})", env!("CARGO_PKG_VERSION"), env!("VOXMIM_BUILD"));
     for item in menu_items(&state) {
-        unsafe { append_menu_item(menu, &item, version); }
+        unsafe { append_menu_item(menu, &item, &version); }
     }
 
     let mut pt: POINT = unsafe { std::mem::zeroed() };

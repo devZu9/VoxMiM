@@ -410,7 +410,7 @@ fn ns_string(s: &str) -> Retained<NSString> {
 fn build_menu(handler: &MenuHandler, mtm: MainThreadMarker) -> (Retained<NSMenu>, Retained<NSMenuItem>, Retained<NSMenuItem>) {
     let menu: Retained<NSMenu> = unsafe { msg_send![NSMenu::alloc(mtm), init] };
 
-    let ver = format!("VoxMiM v{}", env!("CARGO_PKG_VERSION"));
+    let ver = format!("VoxMiM v{} ({})", env!("CARGO_PKG_VERSION"), env!("VOXMIM_BUILD"));
     let ver_item = unsafe {
         NSMenuItem::initWithTitle_action_keyEquivalent(
             NSMenuItem::alloc(mtm), &ns_string(&ver), None, &ns_string(""),

@@ -19,6 +19,11 @@ use std::sync::atomic::AtomicIsize;
 #[cfg(target_os = "windows")]
 pub static CONSOLE_HWND: AtomicIsize = AtomicIsize::new(0);
 
+/// Хэндл мьютекса единственного экземпляра: держим до конца процесса,
+/// иначе защита от второго запуска теряется.
+#[cfg(target_os = "windows")]
+static INSTANCE_MUTEX: AtomicIsize = AtomicIsize::new(0);
+
 struct TeeWriter {
     files: Vec<std::sync::Arc<std::sync::Mutex<std::fs::File>>>,
 }
@@ -112,16 +117,18 @@ fn main() {
 
     let config = Config::load();
 
-    log::info!("VoxMiM v{} старт", env!("CARGO_PKG_VERSION"));
-
-    init_logger(&config);
-
-    pipe::start_listener();
-
+    // Проверка экземпляра — ДО логгера: второй запуск не должен затирать session.log
     if !single_instance() {
-        log::error!("Другой экземпляр VoxMiM уже запущен");
+        #[cfg(target_os = "windows")]
+        notify_already_running();
+        eprintln!("VoxMiM: другой экземпляр уже запущен");
         return;
     }
+
+    init_logger(&config);
+    log::info!("VoxMiM v{} старт", env!("CARGO_PKG_VERSION"));
+
+    pipe::start_listener();
 
     set_dpi_awareness();
     hide_console(&config);
@@ -173,12 +180,32 @@ fn single_instance() -> bool {
     let err = unsafe { GetLastError() };
     if err == ERROR_ALREADY_EXISTS {
         let wait = unsafe { WaitForSingleObject(handle, 0) };
-        unsafe { CloseHandle(handle) };
-        // WAIT_ABANDONED — старый процесс крашнулся, можем запускаться
-        // WAIT_TIMEOUT — другой процесс жив
-        wait == WAIT_ABANDONED
+        // WAIT_ABANDONED — старый процесс крашнулся; владение перешло к нам,
+        // поэтому хэндл НЕ закрываем (иначе второй запуск снова пройдёт).
+        if wait == WAIT_ABANDONED {
+            INSTANCE_MUTEX.store(handle, std::sync::atomic::Ordering::SeqCst);
+            true
+        } else {
+            unsafe { CloseHandle(handle) };
+            false
+        }
     } else {
+        INSTANCE_MUTEX.store(handle, std::sync::atomic::Ordering::SeqCst);
         true
+    }
+}
+
+/// Второй экземпляр: попросить работающее приложение показать уведомление.
+#[cfg(target_os = "windows")]
+fn notify_already_running() {
+    unsafe extern "system" {
+        fn FindWindowW(lpClassName: *const u16, lpWindowName: *const u16) -> *mut std::ffi::c_void;
+        fn PostMessageW(hWnd: *mut std::ffi::c_void, msg: u32, wParam: usize, lParam: isize) -> i32;
+    }
+    let class: Vec<u16> = "VoxMiMTray\0".encode_utf16().collect();
+    let hwnd = unsafe { FindWindowW(class.as_ptr(), std::ptr::null()) };
+    if !hwnd.is_null() {
+        unsafe { PostMessageW(hwnd, crate::ui::tray::WM_ALREADY_RUNNING, 0, 0) };
     }
 }
 
